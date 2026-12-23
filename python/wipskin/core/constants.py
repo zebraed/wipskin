@@ -13,7 +13,7 @@ __email__ = "contact@sarygamysh.com"
 __status__ = "Stable"
 __license__ = "MIT"
 __copyright__ = "Copyright 2025-2026"
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 
 SETTING_SKIN_WEIGHT_MODE = "setting_wipskin_skinWeightMode"
