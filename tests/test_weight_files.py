@@ -6,12 +6,14 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 PARENT = os.path.join(REPO_ROOT, "python")
 if PARENT not in sys.path:
     sys.path.insert(0, PARENT)
 
+from wipskin.core import io
 from wipskin.core import metadata
 from wipskin.core import weight_files
 from wipskin.formats.skin.xml import wip as wip_skin
@@ -320,6 +322,156 @@ class TestUnarchiveWeightFiles(unittest.TestCase):
             self.assertEqual(sorted(restored), sorted(names))
             for name in names:
                 self.assertTrue(os.path.isfile(os.path.join(directory, name)))
+
+
+class TestGetSubdirPath(unittest.TestCase):
+
+    def test_appends_the_subfolder(self):
+        self.assertEqual(
+            weight_files.get_subdir_path("root/weights", "deformer"),
+            "root/weights/deformer",
+        )
+
+    def test_does_not_nest_the_folder_in_itself(self):
+        for name in ("root/deformer", "root/Deformer"):
+            self.assertEqual(
+                weight_files.get_subdir_path(name, "deformer"), name
+            )
+
+    def test_empty_directory_stays_empty(self):
+        self.assertEqual(weight_files.get_subdir_path("", "deformer"), "")
+
+
+class TestScanWithFallback(unittest.TestCase):
+
+    def test_lists_both_folders_and_prefers_the_main_one(self):
+        files = {"main": ["a.xml", "b.xml"], "old": ["b.xml", "c.xml"]}
+        self.assertEqual(
+            weight_files.scan_with_fallback("main", "old", files.get),
+            {"a.xml": "main", "b.xml": "main", "c.xml": "old"},
+        )
+
+
+class TestNamesUsedInOtherFolders(unittest.TestCase):
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.main = os.path.join(temp.name, "deformer")
+        self.other = temp.name
+        os.makedirs(self.main)
+        for folder, name in ((self.main, "a.xml"), (self.other, "b.xml")):
+            open(os.path.join(folder, name), "w").close()
+
+    def test_rename_avoids_them(self):
+        new_name, _ = weight_files.rename_weight_file(
+            self.main, "a.xml", "b.xml", taken_dirs=(self.other,)
+        )
+        self.assertEqual(new_name, "bCopy.xml")
+
+    def test_convert_avoids_them(self):
+        created = weight_files.convert_weight_files(
+            self.main, ["a.xml"], "a", "b", False, taken_dirs=(self.other,)
+        )
+        self.assertEqual(created, [("a.xml", "b.0001.xml")])
+
+
+class TestVersionsContinueAcrossFolders(unittest.TestCase):
+
+    def test_next_version_counts_previous_dirs(self):
+        with tempfile.TemporaryDirectory() as root:
+            open(os.path.join(root, "a.0003.xml"), "w").close()
+            path = io.resolve_export_path(
+                os.path.join(root, "deformer"), "a", "xml",
+                auto_version=True, previous_dirs=(root,),
+            )
+            self.assertTrue(path.endswith("deformer/a.0004.xml"), path)
+
+
+class TestMovePlannedFiles(unittest.TestCase):
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = temp.name
+        self.target = os.path.join(self.root, "deformer")
+
+    def _write(self, *parts, sidecar=False):
+        path = os.path.join(*parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as file_id:
+            file_id.write(path)
+        if sidecar:
+            metadata.write_export_sidecar(path, "deformer", comment="hi")
+        return path
+
+    def _plan(self):
+        return weight_files.plan_file_moves(
+            self.root, self.target,
+            lambda directory: weight_files.scan_weight_files(directory, ["xml"]),
+        )
+
+    def test_moves_files_sidecars_and_archived_files(self):
+        self._write(self.root, "a.xml", sidecar=True)
+        self._write(self.root, ".backup", "old.xml", sidecar=True)
+
+        self.assertEqual(weight_files.move_planned_files(self._plan()), 2)
+
+        for name in ("a.xml", ".backup/old.xml"):
+            moved = os.path.join(self.target, name)
+            self.assertTrue(os.path.isfile(moved))
+            self.assertEqual(metadata.read_sidecar(moved)["comment"], "hi")
+        self.assertEqual(os.listdir(self.root), ["deformer"])
+
+    def test_planning_changes_nothing(self):
+        self._write(self.root, "a.xml")
+        self._plan()
+        self.assertFalse(os.path.exists(self.target))
+
+    def test_existing_destination_is_never_overwritten(self):
+        source = self._write(self.root, "a.xml")
+        kept = self._write(self.target, "a.xml")
+
+        plan = self._plan()
+
+        self.assertEqual(plan.moves, ())
+        self.assertEqual(plan.conflicts, ("a.xml",))
+        weight_files.move_planned_files(plan)
+        self.assertTrue(os.path.isfile(source))
+        with open(kept, encoding="utf-8") as file_id:
+            self.assertEqual(file_id.read(), kept)
+
+    def test_leftover_destination_sidecar_is_a_conflict(self):
+        self._write(self.root, "a.xml")
+        self._write(self.target, ".a.xml.info")
+        self.assertEqual(self._plan().conflicts, ("a.xml",))
+
+    def test_nothing_to_move_when_source_is_the_destination(self):
+        self._write(self.root, "a.xml")
+        plan = weight_files.plan_file_moves(
+            self.root, self.root, lambda directory: ["a.xml"]
+        )
+        self.assertEqual(plan.moves, ())
+
+    def test_failure_puts_every_file_back(self):
+        first = self._write(self.root, "a.xml", sidecar=True)
+        second = self._write(self.root, "b.xml")
+        plan = self._plan()
+        real_rename = os.rename
+
+        def rename(source, destination):
+            if source.endswith("/b.xml"):
+                raise PermissionError("locked")
+            real_rename(source, destination)
+
+        with mock.patch.object(weight_files.os, "rename", rename):
+            with self.assertRaises(PermissionError):
+                weight_files.move_planned_files(plan)
+
+        self.assertTrue(os.path.isfile(first))
+        self.assertTrue(os.path.isfile(second))
+        self.assertTrue(os.path.isfile(metadata.sidecar_path(first)))
+        self.assertFalse(os.path.exists(self.target))
 
 
 class TestWipPackArchiveAndDelete(unittest.TestCase):

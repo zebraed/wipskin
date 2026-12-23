@@ -440,6 +440,9 @@ class App(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         deformer_tab.section.selection_changed.connect(
             self._on_deformer_selection_changed
         )
+        deformer_tab.section.set_file_actions_provider(
+            deformer_controller.list_file_actions
+        )
         deformer_tab.viewer.select_all_requested.connect(
             deformer_controller.select_all_shapes
         )

@@ -73,6 +73,7 @@ class DeformerTabView(QtWidgets.QWidget):
             file_kind="deformer weight",
             left_splitter_setting_key=SETTING_DEFORMER_EXPLORER_LEFT_SPLITTER_SIZES,
             supports_opposite_side=lambda: True,
+            subdir_name=weight_files.DEFORMER_DIR_NAME,
         )
         self._build_ui()
 
@@ -221,6 +222,14 @@ class DeformerTabView(QtWidgets.QWidget):
 
     # ------------------
     # Typed state accessors (controller interface)
+
+    def plan_legacy_moves(self) -> weight_files.FileMovePlan:
+        """Deformer weights still directly in the Weight Dir, as a move plan."""
+        return weight_files.plan_file_moves(
+            self.section.root_directory(),
+            self.section.directory(),
+            self._scan_files,
+        )
 
     def _scan_files(self, dir_name: str) -> list:
         return weight_files.scan_weight_files(

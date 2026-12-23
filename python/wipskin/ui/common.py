@@ -542,6 +542,7 @@ class FileExplorerSection(QtCore.QObject):
         item_color=None,
         supports_opposite_side=None,
         expand_selection=None,
+        subdir_name: str = "",
         parent=None,
     ):
         """Args:
@@ -575,6 +576,10 @@ class FileExplorerSection(QtCore.QObject):
                 "Generate Opposite Side..." only for text weight formats
                 (e.g. XML), not binary ones. Omitted or
                 returning False hides the entry entirely.
+            subdir_name (str, optional): Folder below the Weight Dir this
+                section lists and writes to. Empty means the Weight Dir
+                itself. Matching files directly in the Weight Dir are listed
+                too, tinted, and are read and edited where they are.
         """
         super().__init__(parent)
         self._settings = settings
@@ -592,6 +597,9 @@ class FileExplorerSection(QtCore.QObject):
         self._item_color = item_color
         self._supports_opposite_side = supports_opposite_side
         self._expand_selection = expand_selection
+        self._subdir_name = subdir_name
+        # File name -> folder, for the names currently listed.
+        self._file_dirs = {}
         self._file_actions_provider = None
         self._linked = []
         # When set, refresh() on an inactive (hidden-tab) section is deferred
@@ -655,11 +663,20 @@ class FileExplorerSection(QtCore.QObject):
 
     # ---- state accessors
 
-    def directory(self) -> str:
+    def root_directory(self) -> str:
+        """The Weight Dir field, shared by linked sections."""
         text = self.dir_edit.text().strip()
         if not text:
             return ""
         return norm_path(text)
+
+    def directory(self) -> str:
+        """The folder this section lists and writes to."""
+        root = self.root_directory()
+        if not self._subdir_name:
+            return root
+
+        return weight_files.get_subdir_path(root, self._subdir_name)
 
     def view_mode(self) -> str:
         if self.view_full_radio.isChecked():
@@ -670,13 +687,32 @@ class FileExplorerSection(QtCore.QObject):
         return [item.text() for item in self.file_list.selectedItems()]
 
     def selected_paths(self) -> list:
-        dir_name = self.directory()
-        if not dir_name:
+        if not self.directory():
             return []
-        return [
-            norm_path(os.path.join(dir_name, name))
-            for name in self.selected_names()
-        ]
+        return [self.file_path(name) for name in self.selected_names()]
+
+    def file_dir(self, name: str) -> str:
+        """Folder holding the listed file name."""
+        return self._file_dirs.get(name, self.directory())
+
+    def file_path(self, name: str) -> str:
+        """Full path of the listed file name."""
+        return norm_path(os.path.join(self.file_dir(name), name))
+
+    def _other_dirs(self, folder: str) -> tuple:
+        """Listed folders besides folder, whose names must stay unused."""
+        if not self._subdir_name:
+            return ()
+
+        return tuple(
+            {self.directory(), self.root_directory()} - {folder}
+        )
+
+    def _group_by_dir(self, file_names) -> dict:
+        groups = {}
+        for name in file_names:
+            groups.setdefault(self.file_dir(name), []).append(name)
+        return groups
 
     # ---- builders
 
@@ -964,7 +1000,7 @@ class FileExplorerSection(QtCore.QObject):
         self.set_directory(dir_name, add_recent=os.path.isdir(dir_name))
 
     def browse_directory(self):
-        start_dir = self.directory()
+        start_dir = self.root_directory()
         if not start_dir:
             start_dir = self._settings.raw_text(SETTING_LAST_SAVE_PATH)
         dir_name = QtWidgets.QFileDialog.getExistingDirectory(
@@ -1021,7 +1057,11 @@ class FileExplorerSection(QtCore.QObject):
             self._needs_refresh = True
             return
         self._needs_refresh = False
-        names = self._scan_files(self.directory())
+        fallback_dir = self.root_directory() if self._subdir_name else ""
+        self._file_dirs = weight_files.scan_with_fallback(
+            self.directory(), fallback_dir, self._scan_files,
+        )
+        names = list(self._file_dirs)
         visible = io.filter_files_for_view(names, self.view_mode())
         selected = set(self.selected_names())
         # Batch the rebuild: one addItems call, one selection pass, and no
@@ -1036,6 +1076,12 @@ class FileExplorerSection(QtCore.QObject):
                     color = self._item_color(name)
                     if color is not None:
                         item.setForeground(color)
+                if self._subdir_name and self.file_dir(name) != self.directory():
+                    item.setForeground(QtCore.Qt.yellow)
+                    item.setToolTip(tr(
+                        "Still directly in the Weight Dir, not in {folder}/.",
+                        folder=self._subdir_name,
+                    ))
                 if name in selected:
                     item.setSelected(True)
                 self.file_list.addItem(item)
@@ -1064,6 +1110,9 @@ class FileExplorerSection(QtCore.QObject):
         dir_name = self._require_directory()
         if not dir_name:
             return
+        # The subfolder only appears with the first export.
+        if self._subdir_name and not os.path.isdir(dir_name):
+            dir_name = self.root_directory()
         if not io.open_directory(dir_name):
             feedback.display_warning(tr("Invalid weight directory: {dir_name}", dir_name=dir_name))
 
@@ -1092,6 +1141,20 @@ class FileExplorerSection(QtCore.QObject):
             confirm_label=tr("Archive"),
         ):
             return
+        # Archived files are only browsed in dir_name, so files still in the
+        # Weight Dir move there first.
+        outside = tuple(
+            name for name in file_names if self.file_dir(name) != dir_name
+        )
+        if outside:
+            try:
+                weight_files.move_planned_files(weight_files.FileMovePlan(
+                    self.root_directory(), dir_name, outside,
+                ))
+            except OSError as exc:
+                feedback.display_error(tr("Move failed: {exc}", exc=exc))
+                return
+
         weight_files.archive_weight_files(
             dir_name, self._expanded_selection(dir_name, file_names)
         )
@@ -1139,9 +1202,10 @@ class FileExplorerSection(QtCore.QObject):
             confirm_label=tr("Delete"),
         ):
             return
-        weight_files.delete_weight_files(
-            dir_name, self._expanded_selection(dir_name, file_names)
-        )
+        for folder, names in self._group_by_dir(file_names).items():
+            weight_files.delete_weight_files(
+                folder, self._expanded_selection(folder, names)
+            )
         self.refresh()
 
     def rename_selected(self):
@@ -1153,6 +1217,7 @@ class FileExplorerSection(QtCore.QObject):
             feedback.display_warning(tr("Select exactly one file to rename."))
             return
         cur_name = selected[0]
+        dir_name = self.file_dir(cur_name)
 
         if self._custom_rename is not None:
             outcome = self._custom_rename(dir_name, cur_name)
@@ -1179,6 +1244,7 @@ class FileExplorerSection(QtCore.QObject):
             new_name, had_sidecar = weight_files.rename_weight_file(
                 dir_name, cur_name, text.strip(),
                 default_ext=self._primary_extension(),
+                taken_dirs=self._other_dirs(dir_name),
             )
         except OSError as exc:
             feedback.display_error(tr(
@@ -1223,9 +1289,13 @@ class FileExplorerSection(QtCore.QObject):
         source, destination = result
         self._settings.set(SETTING_CONVERT_SRC, source)
         self._settings.set(SETTING_CONVERT_DST, destination)
-        created = weight_files.convert_weight_files(
-            dir_name, file_names, source, destination, replace_content=True,
-        )
+        created = []
+        for folder, names in self._group_by_dir(file_names).items():
+            created.extend(weight_files.convert_weight_files(
+                folder, names, source, destination, replace_content=True,
+                destination_dir=dir_name,
+                taken_dirs=self._other_dirs(dir_name),
+            ))
         if not created:
             feedback.display_warning(
                 tr(

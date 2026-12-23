@@ -171,6 +171,10 @@ Exports and imports weights of cluster, softMod, and other deformers as XML.
 3. Press **Export**. Each shape is written to its own file, named `shape_deformer.xml`.
 4. To restore, select a file and press **Import**.
 
+The DeformerWeight tab keeps its files in a `deformer` folder below the Weight Dir, so they do not mix with skin weights. The folder is created on the first export, and the **Files** list, versions, and archive all work inside it. If the Weight Dir itself is named `deformer`, it is used as is.
+
+Deformer weight files saved directly in the Weight Dir by an earlier version are still listed, in yellow, and can be imported as they are. New files go to `deformer`, and version numbers continue from the old ones. Archiving an old file moves it into `deformer` first. To tidy up, right-click the **Files** list and choose **Move Deformer Weights into deformer/...** to move them, along with their comments and archived copies. The files are listed for confirmation first, and existing files are never overwritten.
+
 Import options are **import as**, **method**, and **Ignore names**, with the same meaning as in XML. Export options are **auto naming** and **version number**.
 
 ### Options

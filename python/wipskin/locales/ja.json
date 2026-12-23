@@ -316,5 +316,19 @@
   "{app_title}: Export All Skins in Scene": "{app_title}: シーン内のすべてのスキンを書き出す",
   "WIP Skin is on: the WIP Skin dialog opens for each mesh in turn. Canceling a dialog stops the remaining meshes.": "WIP Skinがオンです: メッシュごとに順番にWIP Skinのダイアログが開きます。ダイアログをキャンセルすると、残りのメッシュは書き出しません。",
   "Skipped, no longer in the scene: {shape}": "シーンにもう無いため、飛ばしました: {shape}",
-  "WIP Skin export stopped: {count} mesh(es) were not exported.": "WIP Skinの書き出しを中止しました: {count}個のメッシュは書き出していません。"
+  "WIP Skin export stopped: {count} mesh(es) were not exported.": "WIP Skinの書き出しを中止しました: {count}個のメッシュは書き出していません。",
+
+  "Move Deformer Weights into {folder}/...": "デフォーマウェイトを{folder}/へ移動...",
+  "Move the deformer weight files still directly in the Weight Dir, with their comments and archived copies.": "ウェイトの場所の直下に残っているデフォーマウェイトを、コメントとアーカイブ済みのファイルごと移動します。",
+  "Not moved (already in {folder}/):": "移動しません({folder}/に同名があります):",
+  "{app_title}: Move Deformer Weights": "{app_title}: デフォーマウェイトの移動",
+  "Move {count} file(s) into {dir_name}?": "{count}個のファイルを{dir_name}へ移動しますか？",
+  "Move": "移動",
+  "Move failed: {exc}": "移動に失敗しました: {exc}",
+  "Moved {count} file(s)": "{count}個のファイルを移動しました",
+  "Enter a base name for the deformer weight file.": "デフォーマウェイトのファイルのベース名を入力してください。",
+  "e.g. bodyShape_cluster1": "例: bodyShape_cluster1",
+  "Overwrite the existing file?": "既存のファイルを上書きしますか？",
+  "Overwrite": "上書き",
+  "Still directly in the Weight Dir, not in {folder}/.": "ウェイトの場所の直下にあるファイルです({folder}/への移動前)。"
 }

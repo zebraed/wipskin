@@ -316,6 +316,7 @@ def _resolve_shape_export_filename(
     filename,
     auto_name,
     auto_version,
+    previous_dirs=(),
 ):
     """Build a "{shape}_{deformer}.xml" (optionally versioned) filename."""
     deformer_short = _node_short_name(deformer_name)
@@ -330,7 +331,9 @@ def _resolve_shape_export_filename(
     else:
         base_name = combined_short
     if auto_version:
-        return os.path.basename(io.resolve_export_path(directory, base_name, EXT, True))
+        return os.path.basename(io.resolve_export_path(
+            directory, base_name, EXT, True, previous_dirs,
+        ))
     if filename and not auto_name:
         return os.path.basename(filename)
     return f"{base_name}.{EXT}"
@@ -351,6 +354,7 @@ def export_deformer_weight_for_shape(
     filename=None,
     auto_name=False,
     auto_version=False,
+    previous_dirs=(),
 ):
     """Export one shape's weights on a deformer to its own weight XML file.
 
@@ -374,6 +378,7 @@ def export_deformer_weight_for_shape(
 
     file_name = _resolve_shape_export_filename(
         deformer_name, shape_name, directory, filename, auto_name, auto_version,
+        previous_dirs,
     )
     full_path = norm_path(os.path.join(directory, file_name))
 

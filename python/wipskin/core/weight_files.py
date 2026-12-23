@@ -9,13 +9,182 @@ import ctypes
 import os
 import shutil
 import sys
+from dataclasses import dataclass
 
 from wipskin.core import io
 from wipskin.core import metadata
 from wipskin.core.path_utils import norm_path
 
 BACKUP_DIR_NAME = ".backup"
+DEFORMER_DIR_NAME = "deformer"
 _FILE_ATTRIBUTE_HIDDEN = 0x02
+
+
+@dataclass(frozen=True)
+class FileMovePlan:
+    """Weight files to move from one directory into another.
+
+    Attributes:
+        source_dir (str): Directory the files are in now.
+        destination_dir (str): Directory they go to.
+        moves (tuple): Names relative to both directories that can be moved.
+        conflicts (tuple): Names left alone because the destination already
+            has that weight file or its sidecar.
+    """
+
+    source_dir: str
+    destination_dir: str
+    moves: tuple = ()
+    conflicts: tuple = ()
+
+
+def get_subdir_path(dir_name: str, subdir_name: str) -> str:
+    """Path of dir_name's subdir_name folder, which need not exist.
+
+    Args:
+        dir_name (str): Weight directory.
+        subdir_name (str): Folder name below it.
+
+    Returns:
+        str: dir_name itself when it already is that folder, so the folder is
+            never nested in itself. Empty when dir_name is empty.
+    """
+    dir_name = norm_path(dir_name)
+    if not dir_name:
+        return ""
+
+    if os.path.basename(dir_name).casefold() == subdir_name.casefold():
+        return dir_name
+
+    return norm_path(os.path.join(dir_name, subdir_name))
+
+
+def scan_with_fallback(dir_name: str, fallback_dir: str, scan_files) -> dict:
+    """List the files of two folders as one.
+
+    Args:
+        dir_name (str): Main folder.
+        fallback_dir (str): Folder whose files are listed too.
+        scan_files (callable): scan_files(dir_name) -> list of file names.
+
+    Returns:
+        dict: File name to the folder holding it. A name found in both
+            belongs to dir_name.
+    """
+    folders = {}
+    if fallback_dir and fallback_dir != dir_name:
+        folders = dict.fromkeys(scan_files(fallback_dir), fallback_dir)
+    folders.update(dict.fromkeys(scan_files(dir_name), dir_name))
+    return folders
+
+
+def plan_file_moves(source_dir: str, destination_dir: str, scan_files) -> FileMovePlan:
+    """List what moving source_dir's files (archived ones too) would do.
+
+    Args:
+        source_dir (str): Directory to move from.
+        destination_dir (str): Directory to move into.
+        scan_files (callable): scan_files(dir_name) -> list of the file names
+            in dir_name that belong to the move.
+
+    Returns:
+        FileMovePlan: Nothing is changed on disk.
+    """
+    source_dir = norm_path(source_dir)
+    destination_dir = norm_path(destination_dir)
+    if not source_dir or source_dir == destination_dir:
+        return FileMovePlan(source_dir, destination_dir)
+
+    names = list(scan_files(source_dir))
+    names.extend(
+        f"{BACKUP_DIR_NAME}/{name}"
+        for name in scan_files(get_backup_dir(source_dir))
+    )
+
+    moves = []
+    conflicts = []
+    for name in names:
+        destination = os.path.join(destination_dir, name)
+        if (os.path.exists(destination)
+                or os.path.exists(metadata.sidecar_path(destination))):
+            conflicts.append(name)
+        else:
+            moves.append(name)
+
+    return FileMovePlan(source_dir, destination_dir, tuple(moves), tuple(conflicts))
+
+
+def move_planned_files(plan: FileMovePlan) -> int:
+    """Move plan.moves with their sidecars, all of them or none.
+
+    Args:
+        plan (FileMovePlan): Result of plan_file_moves.
+
+    Returns:
+        int: Number of weight files moved.
+
+    Raises:
+        OSError: When a file could not be moved. Files moved before it are put
+            back; the message names any that could not be.
+    """
+    pairs = []
+    for name in plan.moves:
+        source = norm_path(os.path.join(plan.source_dir, name))
+        destination = norm_path(os.path.join(plan.destination_dir, name))
+        pairs.append((source, destination))
+        sidecar = metadata.sidecar_path(source)
+        if os.path.isfile(sidecar):
+            pairs.append((sidecar, metadata.sidecar_path(destination)))
+
+    moved = []
+    created_dirs = []
+    try:
+        for source, destination in pairs:
+            parent = os.path.dirname(destination)
+            missing = []
+            while not os.path.isdir(parent):
+                missing.append(parent)
+                parent = os.path.dirname(parent)
+
+            for directory in reversed(missing):
+                os.mkdir(directory)
+                created_dirs.append(directory)
+                if os.path.basename(directory) == BACKUP_DIR_NAME:
+                    _hide_windows_folder(directory)
+
+            # os.rename silently overwrites on Linux and macOS.
+            if os.path.exists(destination):
+                raise FileExistsError(f"Destination already exists: {destination}")
+
+            os.rename(source, destination)
+            moved.append((source, destination))
+    except OSError as exc:
+        stranded = _undo_moves(moved, created_dirs)
+        if stranded:
+            raise OSError(
+                f"{exc} (could not move back: {', '.join(stranded)})"
+            ) from exc
+
+        raise
+
+    _remove_emptied_subdirs(plan.source_dir, plan.moves)
+    return len(plan.moves)
+
+
+def _undo_moves(moved: list, created_dirs: list) -> list:
+    """Reverse (source, destination) renames; return destinations left behind."""
+    stranded = []
+    for source, destination in reversed(moved):
+        try:
+            os.rename(destination, source)
+        except OSError:
+            stranded.append(destination)
+
+    for directory in reversed(created_dirs):
+        if not os.listdir(directory):
+            os.rmdir(directory)
+
+    return stranded
 
 
 def scan_weight_files(dir_name: str, extensions, predicate=None) -> list:
@@ -82,10 +251,16 @@ def scan_subdir_weight_files(dir_name: str, subdir_suffix: str, extensions) -> l
     return sorted(names)
 
 
-def unique_path(path: str) -> str:
-    """Return path, appending 'Copy' to the basename until it does not exist."""
+def unique_path(path: str, taken_dirs=()) -> str:
+    """Return path, appending 'Copy' to the basename until it does not exist.
+
+    Names used in taken_dirs count as existing too.
+    """
     path = norm_path(path)
-    while os.path.exists(path):
+    while os.path.exists(path) or any(
+        os.path.exists(os.path.join(folder, os.path.basename(path)))
+        for folder in taken_dirs
+    ):
         parts = path.split(".")
         if len(parts) >= 2:
             parts[-2] = parts[-2] + "Copy"
@@ -231,6 +406,7 @@ def rename_weight_file(
     cur_name: str,
     new_name: str,
     default_ext: str = "",
+    taken_dirs=(),
 ) -> tuple:
     """Rename a weight file, moving its sidecar metadata with it.
 
@@ -247,7 +423,7 @@ def rename_weight_file(
     if not ext and default_ext:
         new_name = f"{base}.{default_ext}"
     cur_path = norm_path(os.path.join(dir_name, cur_name))
-    new_path = unique_path(os.path.join(dir_name, new_name))
+    new_path = unique_path(os.path.join(dir_name, new_name), taken_dirs)
     had_sidecar = metadata.rename_weight_with_sidecar(cur_path, new_path)
     return os.path.basename(new_path), had_sidecar
 
@@ -258,6 +434,8 @@ def convert_weight_files(
     source: str,
     destination: str,
     replace_content: bool,
+    destination_dir: str = None,
+    taken_dirs=(),
 ) -> list:
     """Copy weight files replacing source->destination in names (and
     content when replace_content).
@@ -271,4 +449,6 @@ def convert_weight_files(
         source,
         destination,
         replace_content=replace_content,
+        destination_dir=destination_dir,
+        taken_dirs=taken_dirs,
     )

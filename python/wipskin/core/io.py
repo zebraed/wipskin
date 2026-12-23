@@ -127,19 +127,24 @@ def resolve_export_path(
     base_name: str,
     extension: str,
     auto_version: bool = False,
+    previous_dirs=(),
 ) -> str:
     """Build the full export path for a new weight file.
 
     base_name must not include a version suffix or extension.
     When auto_version is True, scan directory for base_name.NNNN.ext and use
     the next four-digit version. Otherwise use base_name.ext (may overwrite).
+    Versions found in previous_dirs are counted too.
     """
     directory = norm_path(directory)
     ext = extension.lstrip(".")
     if auto_version:
         max_version = 0
-        if os.path.isdir(directory):
-            for entry in os.listdir(directory):
+        for scanned in (directory, *previous_dirs):
+            if not os.path.isdir(scanned):
+                continue
+
+            for entry in os.listdir(scanned):
                 parsed_base, version, parsed_ext = parse_versioned_filename(entry)
                 if parsed_base == base_name and parsed_ext == ext:
                     if version > max_version:
@@ -151,18 +156,29 @@ def resolve_export_path(
     return norm_path(os.path.join(directory, filename))
 
 
-def unique_filename_in_directory(directory: str, filename: str) -> str:
-    """Return filename, or an incremented versioned name if it already exists."""
-    full_path = os.path.join(directory, filename)
-    if not os.path.exists(full_path):
+def unique_filename_in_directory(
+    directory: str,
+    filename: str,
+    taken_dirs=(),
+) -> str:
+    """Return filename, or an incremented versioned name if it already exists.
+
+    Names used in taken_dirs count as existing too.
+    """
+    def exists(name):
+        return any(
+            os.path.exists(os.path.join(folder, name))
+            for folder in (directory, *taken_dirs)
+        )
+
+    if not exists(filename):
         return filename
     base_name, version, ext = parse_versioned_filename(filename)
     if version == 0:
         version = 1
     while True:
         candidate = f"{base_name}.{int(version):04}.{ext}"
-        candidate_path = os.path.join(directory, candidate)
-        if not os.path.exists(candidate_path):
+        if not exists(candidate):
             return candidate
         version += 1
 
@@ -253,11 +269,14 @@ def convert_weight_files(
     source: str,
     destination: str,
     replace_content: bool = False,
+    destination_dir: str = None,
+    taken_dirs=(),
 ) -> list:
     """Copy weight files replacing source with destination in filenames.
 
     When replace_content is True and the file is text, also replace inside the file.
     Binary files always copy bytes only.
+    Copies are written to destination_dir, or next to the source when None.
 
     Returns:
         list: (src_name, dst_name) pairs written.
@@ -265,6 +284,9 @@ def convert_weight_files(
     if not source:
         return []
     directory = norm_path(directory)
+    if destination_dir is None:
+        destination_dir = directory
+
     created = []
     for src_name in filenames:
         dst_name = src_name.replace(source, destination)
@@ -273,8 +295,11 @@ def convert_weight_files(
         src_path = os.path.join(directory, src_name)
         if not os.path.isfile(src_path):
             continue
-        dst_name = unique_filename_in_directory(directory, dst_name)
-        dst_path = os.path.join(directory, dst_name)
+        os.makedirs(destination_dir, exist_ok=True)
+        dst_name = unique_filename_in_directory(
+            destination_dir, dst_name, taken_dirs
+        )
+        dst_path = os.path.join(destination_dir, dst_name)
         use_content_replace = replace_content and is_probably_text_file(src_path)
         if use_content_replace:
             with open(src_path, encoding="utf-8") as file_id:

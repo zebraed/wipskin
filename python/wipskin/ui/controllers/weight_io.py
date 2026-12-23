@@ -9,7 +9,6 @@ import os
 from maya import cmds
 
 from wipskin.core import feedback
-from wipskin.core.path_utils import norm_path
 from wipskin.core.i18n import tr
 
 
@@ -109,7 +108,7 @@ class WeightIOController(abc.ABC):
             return None
 
         file_name = selected[0]
-        file_path = norm_path(os.path.join(dir_name, file_name))
+        file_path = self._view.section.file_path(file_name)
         if len(selected) > 1:
             header = tr(
                 "{file_name}  ({count} files selected — showing first)",

@@ -179,6 +179,16 @@ cluster、softModなどのデフォーマのウェイトを、XMLでExport / Imp
 3. Exportを押すと、シェイプごとに `shape_deformer.xml` という名前のファイルを書き出します。
 4. ウェイトを戻すときは、ファイルを選んでImportを押します。
 
+DeformerWeightタブのファイルは、スキンウェイトと混ざらないように、Weight Dirの下の `deformer` フォルダに保存します。
+フォルダは最初のExportで作ります。Filesの一覧、バージョン番号、アーカイブは、すべてこのフォルダの中で扱います。
+Weight Dirの名前が `deformer` の場合は、そのフォルダをそのまま使います。
+
+以前のバージョンでWeight Dirの直下に保存したデフォーマウェイトも、黄色で一覧に出し、そのままImportできます。
+新しいファイルは `deformer` に保存し、バージョン番号は旧ファイルの続きになります。
+旧ファイルをArchiveすると、先に `deformer` へ移します。
+まとめて移すには、Filesリストを右クリックして「デフォーマウェイトをdeformer/へ移動...」を選びます。コメントとアーカイブ済みのファイルも一緒に移ります。
+移動する前に対象を一覧で確認します。既存のファイルは上書きしません。
+
 Importオプションのimport as、method、Ignore namesは、XML形式と同じ意味です。
 Exportオプションはauto namingとversion numberです。
 
